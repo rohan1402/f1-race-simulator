@@ -20,7 +20,9 @@ import streamlit.components.v1 as components
 
 # ── Project imports ───────────────────────────────────────────────────────────
 sys.path.insert(0, str(Path(__file__).parent))
-from simulator.engine import load_race, simulate, list_races
+from simulator.engine import load_race, list_races
+from simulator.playable import simulate
+import play_ui
 
 # ── Page config ───────────────────────────────────────────────────────────────
 st.set_page_config(
@@ -40,8 +42,9 @@ st.markdown("""
       background: linear-gradient(90deg,#e10600 0%,#1a1a1a 60%);
       border-radius:8px; padding:18px 24px; margin:12px 0;
   }
-  .stButton button { background:#e10600 !important; color:white !important;
-                     font-weight:700; border:none; border-radius:4px; }
+  [data-testid="stHeader"]           { background:#0e0e0e; }
+  .stButton button { font-weight:700; border-radius:4px; }
+  .stButton button[kind="primary"]   { background:#e10600; border:none; }
 </style>
 """, unsafe_allow_html=True)
 
@@ -773,10 +776,25 @@ def _gap_chart(baseline, counter, driver, fork_lap):
     return fig
 
 
+# ── Mode switch ───────────────────────────────────────────────────────────────
+
+def _show_replay(baseline, counter, driver, fork_lap, race_key):
+    st.markdown("### 🏁 Race Replay")
+    components.html(_build_race_animation(baseline, counter, driver, fork_lap,
+                                          race_key=race_key), height=590, scrolling=False)
+
+
+st.markdown("# 🏎 F1 Race Rewind")
+mode = st.radio("Mode", ["🎮 Play the race", "🔬 What-if lab"], horizontal=True,
+                label_visibility="collapsed")
+if mode.startswith("🎮"):
+    play_ui.render(_show_replay)
+    st.stop()
+
+
 # ── Sidebar ───────────────────────────────────────────────────────────────────
 
 with st.sidebar:
-    st.markdown("# 🏎 F1 Race Rewind")
     st.markdown("*What-if race strategy simulator*")
     st.markdown("---")
 
@@ -856,14 +874,18 @@ if "result" not in st.session_state:
 # Run simulation
 if run_btn:
     with st.spinner("⏱ Simulating…"):
-        baseline, counter = simulate(
+        try:
+          baseline, counter = simulate(
             race_df,
             fork_lap            = fork_lap,
             intervention_driver = driver,
             force_pit_lap       = force_pit_lap,
             force_compound      = force_compound,
             block_pit_until     = block_pit_until,
-        )
+          )
+        except ValueError as err:
+            st.error(str(err))
+            st.stop()
     st.session_state.result   = (baseline, counter)
     st.session_state.driver   = driver
     st.session_state.fork_lap = fork_lap
@@ -878,7 +900,7 @@ if st.session_state.result is None:
     <div style='background:#1a2a1a;border:1px solid #2a4a2a;border-radius:8px;
                 padding:14px 20px;margin:8px 0;'>
       <b>🏆 Try this scenario — Abu Dhabi 2021 (the controversial finale):</b><br>
-      Hamilton led on old HARD tyres when the Safety Car deployed on lap 52.
+      Hamilton led on old HARD tyres when the Safety Car deployed late on.
       Verstappen pitted for fresh SOFT and won the championship on the final lap.<br><br>
       <b>What if Hamilton had also pitted under the Safety Car?</b><br>
       → Race: <b>2021 Abu Dhabi Grand Prix</b> · Driver: <b>HAM</b> · Fork: <b>52</b>

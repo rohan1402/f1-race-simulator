@@ -12,6 +12,19 @@ There is no tool that lets you actually simulate those decisions and see a lap-b
 
 ---
 
+## Play the Race
+
+**Play mode** puts you on the pit wall. Take over a driver mid-race and decide every lap: stay out, or box for softs, mediums or hards. Each decision moves the race to its next state.
+
+- **Tyres and pit stops** are measured inside each race, with driver and lap effects removed.
+- **Safety cars** close the field up, and nobody overtakes.
+- **Rivals** follow their real race, but need a clear pace advantage to pass you.
+- **Two dry compounds** are required in a dry race, as in the real rules.
+
+Backtest on 51 real green-flag stops, predicting total time over 11 laps: mean error **3.5s**, against 4.9s for the first engine. The tested driver is held out of the fit; field pace comes from the other cars on the same laps. Most stops are from Monza and Brazil. Run it with `python scripts/backtest.py`.
+
+---
+
 ## Who Is It For?
 
 - F1 fans who want to explore "what-if" scenarios from famous races
@@ -115,7 +128,7 @@ Click **🚀 Run Simulation**. The app will:
 Cars are positioned on the real GPS-traced circuit layout for each race (extracted from FastF1 telemetry). Position on track is calculated from each car's time gap to the leader, so a car 45 seconds behind on a 90-second lap appears halfway around the circuit. Both the actual race and the what-if scenario play side by side.
 
 ### ML-Powered Lap Time Prediction
-After the fork lap, the simulated driver's lap times are predicted by a gradient-boosted regression model trained on historical F1 telemetry. Features include tyre compound, tyre age, lap number, and pit status. All other drivers follow their exact historical strategies — only the chosen driver's path changes.
+The app now uses `simulator/playable.py`: field pace, a driver offset, and tyre and pit effects fitted within each race. The first version used a gradient-boosted model (`simulator/engine.py`, kept for the backtest), which turned out to be almost insensitive to tyre compound. All other drivers follow their exact historical strategies — only the chosen driver's path changes.
 
 ### Strategy Interventions
 Three intervention types cover the most common strategic decisions: pitting early under a safety car, extending a stint to gain track position, or fitting a different compound to target faster lap times late in the race.
@@ -128,8 +141,8 @@ Curated races that each showcase a different strategic scenario — from safety 
 ## Limitations & Assumptions
 
 - **Field drivers follow history.** Only the selected driver's strategy changes. All other drivers continue their actual historical strategies regardless of how the simulated driver moves around them. Real-world reactive strategy (e.g., a team pitting in reaction to the simulated driver) is not modelled.
-- **Lap times are predicted, not exact.** The ML model approximates performance but cannot account for safety cars, mechanical issues, or traffic in the simulated scenario.
-- **Gap-to-leader is cumulative.** Positions are determined by total elapsed time from lap 1. Sector-level passing is not simulated — if the model gives the driver a faster lap, they gain time; if slower, they lose it.
+- **Some rules are hand-set, not learned:** the pace advantage needed to pass, and how much cheaper a stop is under a safety car. Tyre wear is linear, so very long stints look better than they should.
+- **Gap-to-leader is cumulative.** Positions are determined by total elapsed time from lap 1. Sector-level passing is not simulated.
 - **6 races available.** The simulator is built around pre-loaded demo races. Adding new races requires running the data pipeline.
 - **No multiplayer / authentication.** The app runs locally for a single user. There are no user accounts, roles, or login requirements.
 
@@ -139,8 +152,10 @@ Curated races that each showcase a different strategic scenario — from safety 
 
 ```
 app.py                    # Streamlit UI + animated circuit builder
+play_ui.py                # Play mode
 simulator/
-  engine.py               # Core simulation logic
+  playable.py             # Lap-by-lap playable engine
+  engine.py               # First engine (used by the backtest)
 models/
   train.py                # Model training pipeline
   inference.py            # Lap time + pit probability predictions
