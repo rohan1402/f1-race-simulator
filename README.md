@@ -127,7 +127,7 @@ In the pit stop check, the tested driver is left out when tyre wear and pit cost
 
 ### The first version: machine learning
 
-The first engine (`simulator/engine.py`) used two LightGBM models trained on 133,496 laps from 2018 to 2023. We tested them on 26,362 laps from the 2024 season, which they had not seen:
+The first engine (`simulator/engine.py`) used two LightGBM models trained on 133,496 laps from 2018 to 2023. We kept the 2024 season (26,362 laps) out of the training data and tested on it. The same season was also used to decide when to stop training, so it is not a fully independent test:
 
 | Model | Result on 2024 |
 |---|---|
