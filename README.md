@@ -2,6 +2,7 @@
 
 **Change one pit stop. Watch the race again.** A what-if F1 strategy simulator: the race freezes at a famous decision and asks you what to do. Your answer runs on from that same moment, in 3D on the real circuit, with the real race driving alongside you as a ghost car.
 
+Live Demo: https://f1-race-simulator-adv-programming.streamlit.app/
 ---
 
 ## What Problem Does It Solve?
