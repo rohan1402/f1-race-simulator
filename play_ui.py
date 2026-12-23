@@ -25,12 +25,12 @@ SCENARIOS = {
 
 
 @st.cache_resource(show_spinner=False)
-def _ctx(race_key: str) -> RaceContext:
+def race_context(race_key: str) -> RaceContext:
     return RaceContext(load_race(race_key))
 
 
 def _start(race_key: str, driver: str, lap: int) -> None:
-    ctx = _ctx(race_key)
+    ctx = race_context(race_key)
     st.session_state.play = PlayableRace(ctx.df, driver, lap, ctx)
     st.session_state.play_key = race_key
 
@@ -57,7 +57,7 @@ def _picker() -> None:
         st.button(label, on_click=_start, args=args, use_container_width=True)
     with st.expander("Or choose any race, driver and lap"):
         key = st.selectbox("Race", list_races())
-        ctx = _ctx(key)
+        ctx = race_context(key)
         order = (ctx.df.sort_values("LapNumber").groupby("Driver").last()
                  .sort_values("Position").index.tolist())
         driver = st.selectbox("Driver", order)
@@ -110,7 +110,7 @@ def render(replay) -> None:
     if race.finished:
         real = race.df[race.df.Driver == me].sort_values("LapNumber").iloc[-1]
         rp = int(real.Position)
-        retired = race.ctx.last_lap[me] < n
+        retired = not race.ctx.finished(me)
         was = f"retired on lap {race.ctx.last_lap[me]}" if retired else f"P{rp}"
         head = ("You won the race! 🏆" if pos == 1 else f"You finished P{pos}")
         if race.broke_tyre_rule:
@@ -127,8 +127,7 @@ def render(replay) -> None:
                  on_click=_start, args=(st.session_state.play_key, me, race.start))
         b.button("New race", on_click=_quit, use_container_width=True)
         st.plotly_chart(_chart(race), use_container_width=True)
-        base, sim = race.result()
-        replay(base, sim, me, race.start, st.session_state.play_key)
+        replay(race.result()[1], me, race.start, st.session_state.play_key)
         return
 
     st.markdown(f"### {st.session_state.play_key}: you are {me}")
@@ -162,6 +161,7 @@ def render(replay) -> None:
         c = race.ctx
         st.markdown(
             f"Tyre wear and pit cost are measured from this race. A normal stop here costs about "
-            f"**{c.pit_in + c.pit_out:.0f}s**. Rivals follow their real strategy and need a clear "
-            "pace advantage to pass you, but they do not change strategy in response to you.")
+            f"**{c.pit_in + c.pit_out:.0f}s**. To pass, you need to be close and about "
+            f"**{c.pass_need:.1f}s a lap** quicker, and rivals need the same to pass you. "
+            "Rivals follow their real strategy and do not change it in response to you.")
     st.button("Quit race", on_click=_quit)

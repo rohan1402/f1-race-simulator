@@ -1,0 +1,30 @@
+<div class="rr" data-v="ask">
+  <header id="top">
+    <button id="logo" aria-label="Race Rewind, back to the start">
+      <svg viewBox="0 0 30 18" aria-hidden="true"><path d="M9 0h6L6 9l9 9H9L0 9z" fill="#e8262f"/><path d="M23 0h6l-9 9 9 9h-6l-9-9z" fill="#fff"/></svg><span>Race Rewind</span>
+    </button>
+    <span id="crumb"></span>
+    <nav></nav>
+  </header>
+  <main>
+    <section id="stage" aria-label="Race">
+      <iframe id="race" title="3D race replay"></iframe>
+      <div id="dock" hidden>
+        <div id="ask"><div aria-live="polite"><h1></h1><p></p></div><div id="pick"></div></div>
+        <div id="calls" role="group" aria-label="Choose a famous call"></div>
+      </div>
+    </section>
+    <section id="result" class="page" hidden></section>
+    <section id="wall" class="page" hidden></section>
+  </main>
+  <div id="busy" role="status" hidden>Working it out…</div>
+  <div id="msg" role="alert" hidden><span></span><button class="b sm">OK</button></div>
+  <dialog id="how" aria-labelledby="howh">
+    <h3 id="howh">How it works</h3>
+    <p>Each race is rebuilt from its real lap times. You change a driver's pit stops, and the race is run again from that lap.</p>
+    <p>Tyre wear, the cost of a stop and each driver's pace are measured from that same race. To pass, a car has to be close and clearly faster.</p>
+    <p>Rivals keep to their real strategy. They don't react to your call.</p>
+    <p class="d">It works best in dry races. Wet races are rougher, because a drying track is hard to model.</p>
+    <button class="b go">Got it</button>
+  </dialog>
+</div>

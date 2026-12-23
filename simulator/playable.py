@@ -12,18 +12,24 @@ How it works
    Tyre effects are fitted inside each race (driver and lap effects removed)
    and shrunk toward the average of all demo races when data is thin.
 3. Pit stops. In-lap and out-lap costs are medians measured in the same race.
-4. Safety car. Cars close up behind the queue and nobody overtakes.
-5. Rivals. They follow their real race, but cannot drive through you: a pass
-   needs a clear pace advantage.
+4. Safety car. Cars close up behind the queue and nobody overtakes, so cars that
+   go by while you are in the pits stay ahead. Under a red flag the race stops and
+   everyone lines up again in order.
+5. Passing. One car per lap, from close behind, and only on a lap quick enough
+   to get alongside. The chance grows with the pace advantage, fitted to the real
+   passes in the same race. Chances add up while you are stuck, and the pass
+   happens once they reach PASS_LEVEL. Check it with scripts/check_passing.py.
+6. Rivals. They follow their real race, and pass you by the same rule.
 
 Until your first decision that differs from history, the real race is replayed.
 
-Hand-set assumptions (not learned): SC_PIT_FACTOR, FOLLOW_GAP, PASS_ADVANTAGE,
+Hand-set assumptions (not learned): SC_PIT_FACTOR, FOLLOW_GAP, IN_TROUBLE,
 RECOVERY. Rivals do not change their pit strategy in response to you.
 """
 from __future__ import annotations
 
-from functools import lru_cache
+from copy import copy
+from functools import cached_property, lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -35,8 +41,10 @@ STAY = "STAY"
 
 SC_PIT_FACTOR = 0.55     # a stop costs less while the field is slow
 FOLLOW_GAP = 0.5         # seconds behind a car you cannot pass
-PASS_ADVANTAGE = {"Monaco Grand Prix": 2.5}   # s/lap needed to pass
-PASS_DEFAULT = 1.0
+PASS_RANGE = 1.5         # start the lap this close to pass (98% of real passes did)
+PASS_LEVEL = 0.7         # a pass happens once it is this likely (set to match real pass counts)
+PASS_STEEPNESS = 2.0     # how fast the chance rises with pace (fit on all six races)
+IN_TROUBLE = 5.0         # s/lap slower than you: anyone can go past, any time
 RECOVERY = 0.3           # s/lap a held-up rival can win back
 
 OUTPUT_COLS = [
@@ -108,6 +116,11 @@ def tyre_effect(beta: np.ndarray, compound: str, age: float) -> float:
     return float(off + beta[2 + DRY.index(compound)] * age)
 
 
+def pass_chance(gain, need: float):
+    """Chance of a pass on one lap, for a car gaining this many seconds a lap."""
+    return 1 / (1 + np.exp(-PASS_STEEPNESS * (np.clip(gain, -5, 10) - need)))
+
+
 # ── Race context: everything read from history ────────────────────────────────
 
 class RaceContext:
@@ -126,18 +139,32 @@ class RaceContext:
         self.last_lap = df.groupby("Driver").LapNumber.max().astype(int).to_dict()
 
         # Reference clock. step = lap time minus change in gap, equal for all cars.
-        step = (lt - gap.diff()).median(axis=1)
+        link = lt - gap.diff()
+        step = link.median(axis=1)
         step.loc[1] = lt.loc[1].min()
-        step = step.fillna(lt.median(axis=1)).fillna(lt.stack().median())
-        ref = step.cumsum()
-        clock = gap.add(ref, axis=0)
-        # Missing laps: step back from the next known lap, then interpolate.
-        # (Gaps are re-based when the leader's lap is missing; elapsed time is not.)
-        for L in range(self.n - 1, 0, -1):
-            clock.loc[L] = clock.loc[L].fillna(clock.loc[L + 1] - lt.loc[L + 1])
-        self.clock = clock.interpolate(limit_area="inside")
-        early = self.clock.sub(ref, axis=0).bfill(limit=3).add(ref, axis=0)
-        self.clock = self.clock.fillna(early)
+        self.typical = typical = float(lt.stack().median())
+        step = step.fillna(lt.median(axis=1)).fillna(typical)
+        self.clock = self._build_clock(lt, gap, step)
+        # Red flag: when no car has two laps in a row across a lap, nothing says how
+        # long the stop was. If that leaves impossible laps, add the missing time to
+        # everyone, and treat the lap as a red flag and the slow restart as a safety car.
+        for L in link.index[1:][link.count(axis=1).iloc[1:] == 0]:
+            fastest = self.clock.diff().loc[L - 1:L + 1].min().min()
+            if fastest >= 0.7 * typical:
+                continue
+            step.loc[L] += 1.6 * typical - fastest      # leaves time for the field to close up
+            self.clock = self._build_clock(lt, gap, step)
+            # Cars with no restart lap: copy it from the nearest car, so order holds.
+            after = self.clock.loc[L + 1]
+            known = after[lt.loc[L + 1].notna()].dropna()
+            for d in after.dropna().index.difference(known.index):
+                near = (known - after[d]).abs().idxmin()
+                self.clock.loc[L, d] = after[d] - lt.loc[L + 1, near]
+            self.status.loc[L] = 5
+            lead = self.clock.min(axis=1).diff()
+            while L < self.n and lead[L + 1] > 1.25 * typical:
+                L += 1
+                self.status.loc[L] = 4
         self.leader = self.clock.min(axis=1)
 
         # Field pace with tyres removed
@@ -168,6 +195,36 @@ class RaceContext:
         self.pit_in = float(np.median(ins)) if len(ins) >= 3 else 4.0
         self.pit_out = float(np.median(outs)) if len(outs) >= 3 else 18.0
 
+    def _build_clock(self, lt: pd.DataFrame, gap: pd.DataFrame, step: pd.Series) -> pd.DataFrame:
+        """Elapsed race time per car at the end of every lap."""
+        ref = step.cumsum()
+        clock = gap.add(ref, axis=0)
+        # Missing laps: step back from the next known lap, then interpolate.
+        # (Gaps are re-based when the leader's lap is missing; elapsed time is not.)
+        for L in range(self.n - 1, 0, -1):
+            clock.loc[L] = clock.loc[L].fillna(clock.loc[L + 1] - lt.loc[L + 1])
+        clock = clock.interpolate(limit_area="inside")
+        early = clock.sub(ref, axis=0).bfill(limit=3).add(ref, axis=0)
+        return clock.fillna(early)
+
+    def finished(self, driver: str) -> bool:
+        """True if the driver took the flag, including cars one or more laps down."""
+        last = self.last_lap[driver]
+        return last == self.n or bool(
+            self.clock.at[last, driver] > self.leader[self.n] - 0.9 * self.typical)
+
+    @cached_property
+    def full(self) -> pd.DataFrame:
+        """The clock with cars that finished a lap or more down carried on to the last
+        lap at their usual pace, so they still count when positions are worked out."""
+        clock = self.clock.copy()
+        for d, last in self.last_lap.items():
+            clock.loc[clock.index > last, d] = np.nan
+            if last < self.n and self.finished(d):
+                for L in range(last + 1, self.n + 1):
+                    clock.loc[L, d] = clock.at[L - 1, d] + self.field[L] + self.offset(d, L)
+        return clock
+
     def offset(self, driver: str, lap: int, before_only: bool = False,
                source: pd.DataFrame | None = None) -> float:
         """Driver pace relative to the field, tyres removed, near this lap."""
@@ -179,6 +236,48 @@ class RaceContext:
         near = d[(d.index >= lap - 12) & (d.index <= lap + 12)]
         use = near if len(near) >= 4 else d
         return float(use.median()) if len(use) else 0.0
+
+    @cached_property
+    def pace(self) -> dict[tuple[str, int], float]:
+        """`offset` for every driver and lap, worked out once."""
+        return {(d, L): self.offset(d, L) for d in self.last_lap for L in range(1, self.n + 1)}
+
+    @cached_property
+    def pass_need(self) -> float:
+        """Pace advantage (s/lap) that gives an even chance of a pass at this track.
+
+        Set so that, over every lap of the real race where a car was close and quick
+        enough to get alongside, the expected number of passes equals the real one."""
+        gains, passes = [], 0
+        for L in range(4, self.n + 1):
+            if self.status[L] != 1:
+                continue
+            before, after = self.clock.loc[L - 1], self.clock.loc[L]
+            cars = sorted((d for d in self.clock.columns if self._racing(d, L)), key=before.get)
+            for ahead, d in zip(cars, cars[1:]):
+                gap = before[d] - before[ahead]
+                if gap > PASS_RANGE:
+                    continue
+                r = self.rows[d, L]
+                pace = (self.field[L] + self.offset(d, L)
+                        + tyre_effect(self.beta, r.Compound, r.TyreLife))
+                gain = after[ahead] - before[ahead] - pace
+                if gain > gap:
+                    gains.append(gain)
+                    passes += after[d] < after[ahead]
+        low, high = 0.0, 10.0
+        for _ in range(40):
+            need = (low + high) / 2
+            if pass_chance(np.array(gains), need).sum() > passes:
+                low = need
+            else:
+                high = need
+        return (low + high) / 2
+
+    def _racing(self, driver: str, lap: int) -> bool:
+        """On track, with no pit stop on this lap or the one before."""
+        rows = [self.rows.get((driver, L)) for L in (lap - 1, lap)]
+        return all(r is not None and not r.PitInLap and not r.PitOutLap for r in rows)
 
     def compounds_at(self, lap: int) -> list[str]:
         """Dry compounds you may fit: only when the field is on dry tyres."""
@@ -201,12 +300,13 @@ class PlayableRace:
         self.start = self.lap + 1
         row = self._row(driver, self.lap)
         self.compound, self.age = str(row.Compound), int(row.TyreLife)
-        self.stops, self.out_lap = int(row.TotalPitStops), bool(row.PitInLap)
+        self.stops, self.out_lap = int(row.TotalPitStops), self._boxes(driver, self.lap)
         if self.out_lap:                       # stopped on the lap just finished
             nxt = self._row(driver, self.lap + 1)
             self.compound, self.age = str(nxt.Compound), 0
         self.diverged = False
-        self.t = self.ctx.clock.loc[self.lap].dropna().to_dict()
+        self.t = self.ctx.full.loc[self.lap].dropna().to_dict()
+        self.pressure: dict[str, float] = {}   # chances so far, per rival in a close fight
         self.records: list[dict] = []
         self.log: list[tuple[int, str]] = []
 
@@ -218,6 +318,17 @@ class PlayableRace:
                 if r is not None:
                     return r
         raise KeyError(d)
+
+    def _boxes(self, d: str, lap: int) -> bool:
+        """True if the driver really pitted on this lap. A missing lap is not a stop."""
+        r = self.ctx.rows.get((d, lap))
+        return r is not None and bool(r.PitInLap)
+
+    def fork(self) -> PlayableRace:
+        """A second race that is the same up to now."""
+        other = copy(self)
+        other.pressure, other.records, other.log = dict(self.pressure), [*self.records], [*self.log]
+        return other
 
     @property
     def finished(self) -> bool:
@@ -253,11 +364,12 @@ class PlayableRace:
 
         prev, new = self.t, {}
         for d in prev:                          # rivals follow their real laps
-            if d == me or ctx.last_lap[d] < L:
+            if d == me or not np.isfinite(ctx.full.at[L, d]):
                 continue
-            real, before = ctx.clock.at[L, d], ctx.clock.at[self.lap, d]
+            real, before = ctx.full.at[L, d], ctx.full.at[self.lap, d]
             late = max(0.0, prev[d] - before)
-            new[d] = real + max(0.0, late - (RECOVERY if status == 1 else late))
+            # Only a safety car or red flag closes the field up in one lap.
+            new[d] = real + max(0.0, late - (late if status in (4, 5) else RECOVERY))
 
         used, used_age = self.compound, self.age + 1
         if not self.diverged:
@@ -272,6 +384,8 @@ class PlayableRace:
         order = sorted(new, key=new.get)
         lead = new[order[0]]
         for pos, d in enumerate(order, 1):
+            if d != me and ctx.last_lap[d] < L:    # took the flag a lap or more down
+                continue
             r = ctx.rows.get((d, L)) or self._row(d, L)
             mine = d == me
             self.records.append({
@@ -291,42 +405,86 @@ class PlayableRace:
         else:
             self.compound, self.age = used, used_age
         self.out_lap, self.t, self.lap = pit, new, L
-        return self.records[-len(order):][order.index(me)]
+        return next(r for r in reversed(self.records) if r["Driver"] == me)
 
     def _my_time(self, L, status, pit, prev, new) -> float:
         ctx, me = self.ctx, self.driver
         cost = pit * ctx.pit_in + self.out_lap * ctx.pit_out
         if status in (4, 5, 6, 7):
             cost *= SC_PIT_FACTOR
-        if status in (4, 5):
-            t = prev[me] + float(ctx.quick[L]) + cost
+        if status == 5:                           # race stopped: line up in order
+            ahead = [new[d] for d in new if prev[d] < prev[me]]
+            line_up = max(ahead) + FOLLOW_GAP if ahead else float(ctx.leader[L])
+            return max(line_up, prev[me] + ctx.quick[L])   # far back: drive the lap first
+        if status == 4:
+            t = prev[me] + float(ctx.quick[L]) + (0.0 if pit else cost)
             t = max(t, float(ctx.leader[L]))      # the safety car sets the front
-            if not pit:
-                ahead = [new[d] for d in new if prev[d] < prev[me]
-                         and not self._row(d, L).PitInLap]
-                if ahead:                         # join the queue, no overtaking
-                    t = max(t, max(ahead) + FOLLOW_GAP)
-            return t
-        return (prev[me] + float(ctx.field[L]) + ctx.offset(me, L)
+            # Join the queue, no overtaking. Not in it: cars in the pits, or losing a
+            # whole pit stop on this lap (Hamilton's 50s stop, Germany 2019).
+            laps = {d: new[d] - prev[d] for d in new}
+            crawl = (SC_PIT_FACTOR * (ctx.pit_in + ctx.pit_out)
+                     + max(ctx.leader[L] - ctx.leader[L - 1], np.median(list(laps.values()))))
+            # Cars that went by while you were stopped are ahead of you in it (only
+            # laps really in the data can show that; missing ones are estimates).
+            out = SC_PIT_FACTOR * ctx.pit_out * self.out_lap
+            ahead = [new[d] for d in new
+                     if (prev[d] < prev[me] or ((d, L) in ctx.rows
+                         and not self._boxes(d, L - 1) and prev[d] < prev[me] + out))
+                     and laps[d] < crawl and not self._boxes(d, L)]
+            if ahead:
+                t = max(t, max(ahead) + FOLLOW_GAP)
+            return t + (cost if pit else 0.0)     # leave the queue for the pits
+        return (prev[me] + float(ctx.field[L]) + ctx.pace[me, L]
                 + tyre_effect(ctx.beta, self.compound, self.age + 1) + cost)
 
     def _race(self, prev, new, pit, status) -> None:
-        """No driving through each other: a pass needs a pace advantage."""
-        ctx, me = self.ctx, self.driver
-        need = PASS_ADVANTAGE.get(ctx.race, PASS_DEFAULT) if status == 1 else 99.0
+        """No driving through each other. See rule 5 at the top of the file."""
+        before, self.pressure = self.pressure, {}
         if pit or self.out_lap:
             return
+        me, L = self.driver, self.lap + 1
         my_lap = new[me] - prev[me]
-        for d in sorted((x for x in new if x != me and prev[x] < prev[me]),
-                        key=prev.get, reverse=True):
-            r = self._row(d, L := self.lap + 1)
-            if new[me] < new[d] + FOLLOW_GAP and not (r.PitInLap or r.PitOutLap):
-                if (new[d] - prev[d]) - my_lap < need:
-                    new[me] = new[d] + FOLLOW_GAP
-        for d in sorted((x for x in new if x != me and prev[x] > prev[me]), key=prev.get):
-            if new[d] < new[me] + FOLLOW_GAP:
-                if my_lap - (new[d] - prev[d]) < need:
-                    new[d] = new[me] + FOLLOW_GAP
+
+        def can_pass(rival: str, gain: float) -> bool:
+            """Add this lap's chance to the pressure; pass once it is high enough."""
+            if gain > IN_TROUBLE:
+                return True
+            gap = abs(prev[me] - prev[rival])
+            if gap > PASS_RANGE:
+                return False
+            failed = 1 - before.get(rival, 0.0)
+            if status != 1 or gain <= gap:        # yellow flag or too slow: pressure waits
+                self.pressure[rival] = 1 - failed
+                return False
+            failed *= 1 - pass_chance(gain, self.ctx.pass_need)
+            self.pressure[rival] = 1 - failed
+            return failed <= 1 - PASS_LEVEL
+
+        ahead = sorted((d for d in new if prev[d] < prev[me]), key=prev.get, reverse=True)
+        behind = sorted((d for d in new if prev[d] > prev[me]), key=prev.get)
+
+        # Cars ahead, nearest first: pass one at most, then queue behind the next.
+        passed = []
+        for d in ahead:
+            if self._boxes(d, L) or self._boxes(d, L - 1) or new[me] >= new[d] + FOLLOW_GAP:
+                continue
+            gain = new[d] - prev[d] - my_lap
+            clear = can_pass(d, gain) and (gain > IN_TROUBLE or not passed)
+            if clear and new[me] < new[d]:
+                passed.append(d)
+            else:
+                new[me] = new[d] + FOLLOW_GAP
+
+        # Cars behind, nearest first: pass you, or queue up in line.
+        tail = new[me]
+        for d in passed + behind:
+            if new[d] >= tail + FOLLOW_GAP:
+                continue
+            if (d not in passed and can_pass(d, my_lap - (new[d] - prev[d]))
+                    and tail == new[me] and new[d] < new[me]):
+                continue
+            tail += FOLLOW_GAP
+            new[d] = tail
 
     def standings(self) -> pd.DataFrame:
         if self.records:
@@ -337,9 +495,9 @@ class PlayableRace:
                 "Driver": k, "GapToLeader": round(v - lead, 3),
                 "Compound": self._row(k, self.lap).Compound,
                 "TyreLife": int(self._row(k, self.lap).TyreLife)} for k, v in self.t.items()])
-        d = d.sort_values("GapToLeader").reset_index(drop=True)
-        d["Position"] = range(1, len(d) + 1)
-        return d
+            d["Position"] = d.GapToLeader.rank(method="first")
+        d["Position"] = d.Position.astype(int)
+        return d.sort_values("Position").reset_index(drop=True)
 
     def result(self) -> tuple[pd.DataFrame, pd.DataFrame]:
         pre = self.df[self.df.LapNumber < self.start][OUTPUT_COLS]
